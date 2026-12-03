@@ -890,7 +890,9 @@ input[type="date"].form-input { color: var(--ink); font-family: inherit; }
 .k-item{display:flex;gap:6px;min-width:0}
 .k-dots{flex:none;width:34px;border-radius:10px;background:var(--ink);color:var(--lime)}
 .k-bar{flex:1;min-width:0;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border);font-weight:700;font-size:13px;text-align:left}
-.k-bar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.k-bar{min-height:48px}
+.k-bar span{overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;line-height:1.25;word-break:break-word}
+.k-bar b{flex:none}
 .k-line{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .k-no{flex:none;width:30px;height:38px;display:grid;place-items:center;border-radius:10px;background:var(--lime);font-weight:800;font-size:13px}
 .k-nm{flex:1;min-width:0;padding:8px 12px;border-radius:12px;background:var(--surface);border:1px solid var(--border);font-weight:700;font-size:13px}
@@ -1124,7 +1126,33 @@ function normalizeS(){
 }
 
 /* Simpan otomatis ke IndexedDB (dipanggil di semua tempat yang dulu menulis ke localStorage) */
-const save=()=>{if(!USER)return;dbPut('data',{username:USER.username,state:S,updatedAt:Date.now()}).catch(()=>toast('Gagal menyimpan ke IndexedDB'));cloudSoon()};
+/* Pembayaran: tiap trx bisa punya beberapa pembayaran (split / bayar sebagian per orang) */
+function payEvents(t){
+  if(t.pays&&t.pays.length)return t.pays.map(q=>({metode:q.metode,jml:+q.jml||0,ts:q.ts||t.pts||t.ts}));
+  return t.paid?[{metode:t.metode||'Tunai',jml:+t.total||0,ts:t.pts||t.ts}]:[];
+}
+function paidSum(t){return t.paid?(+t.total||0):(t.pays||[]).reduce((a,q)=>a+(+q.jml||0),0)}
+function remOf(t){return Math.max(0,(+t.total||0)-paidSum(t))}
+function dayRev(k){let r=0;S.trx.forEach(t=>payEvents(t).forEach(e=>{if(dkey(e.ts)===k)r+=e.jml}));return r}
+/* Otomatis catat omset harian lunas ke Buku Kas (1 baris per hari, src='sales:YYYY-MM-DD') */
+function syncSalesKas(){
+  if(!S.kas)S.kas=[];
+  const by={};
+  S.trx.forEach(t=>payEvents(t).forEach(e=>{const k=dkey(e.ts);by[k]=(by[k]||0)+e.jml}));
+  let ch=false;
+  Object.keys(by).forEach(k=>{
+    const tot=by[k],ex=S.kas.find(x=>x.src==='sales:'+k);
+    if(ex){if(ex.jumlah!==tot||ex.status!=='Approved'){ex.jumlah=tot;ex.status='Approved';ch=true}return}
+    const [y,m,d]=k.split('-').map(Number);
+    S.kas.push({id:'k'+Math.random().toString(36).slice(2,8),jenis:'Kas Masuk',kategori:'Omset',ket:'Sales '+fD(k),jumlah:tot,ts:new Date(y,m-1,d,23,59).getTime(),tsInput:Date.now(),oleh:'System',status:'Approved',src:'sales:'+k});
+    ch=true;
+  });
+  const before=S.kas.length;
+  S.kas=S.kas.filter(x=>!(x.src&&x.src.startsWith('sales:')&&!by[x.src.slice(6)]));
+  if(S.kas.length!==before)ch=true;
+  if(ch&&!(S.kkas||[]).includes('Omset'))(S.kkas=S.kkas||[]).push('Omset');
+}
+const save=()=>{if(!USER)return;try{syncSalesKas()}catch(e){console.error(e)}dbPut('data',{username:USER.username,state:S,updatedAt:Date.now()}).catch(()=>toast('Gagal menyimpan ke IndexedDB'));cloudSoon()};
 
 
 /* ===== CLOUD (Firebase): data dipisah per hari ===== */
@@ -1320,7 +1348,8 @@ async function logout(){
 }
 const $=i=>document.getElementById(String(i).replace(/^#/,'')),nf=n=>(+n||0).toLocaleString('id-ID'),rp=n=>'Rp '+nf(n);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const p2=n=>String(n).padStart(2,'0'),dkey=t=>{const d=new Date(t);return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())};
+const cutMs=()=>{try{const c=S.cfg.cut;return(c==null||c==='')?216e5:(+c||0)*36e5}catch(e){return 216e5}};
+const p2=n=>String(n).padStart(2,'0'),dkey=t=>{const d=new Date(typeof t==='number'?t-cutMs():t);return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())};
 const fD=k=>{const[a,b,c]=k.split('-');return c+'/'+b+'/'+a.slice(2)},fDT=t=>{const d=new Date(t);return fD(dkey(t))+' '+p2(d.getHours())+':'+p2(d.getMinutes())};
 const DAY_NAMES=['Minggu','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
 const DAY_SHORT=['Min','Sen','Sel','Rab','Kam','Jum','Sab'];
@@ -1397,7 +1426,7 @@ const lineHTML=(l,i,ctl)=>`<div class="k-line"><div class="k-no">${i+1}</div><di
 
 function pKasir(){
   const cs=kCats(); if(!cs.includes(cat)) cat=cs[0]||'Semua';
-  $('view').innerHTML=`
+  $('view').innerHTML=`${shiftBar()}
     <div class="k-cats eq">${cs.map((c,i)=>`<button class="k-btn ${c===cat?'on':''}" onclick="setCat(${i})">${esc(c)}</button>`).join('')}<button class="k-btn alt" onclick="go('menu')">Kelola Menu</button></div>
     <div class="k-lbl pc">Pilih &amp; Custom</div>
     <div class="k-menu">${kMenu()}</div>
@@ -1465,7 +1494,8 @@ function confirmPay(){
     <div class="form-group"><label class="form-label">No Meja / Take Away &amp; Nama Pemesan</label>
       <input id="mj" class="form-input" value="${esc(meja)}" placeholder="Isikan nama / No Meja disini (ketik)..."></div>
     <button class="btn-lime" onclick="doSave(true)">Sudah Bayar</button>
-    <button class="btn-solid" onclick="doSave(false)">Belum Bayar</button>`);
+    <button class="btn-solid" onclick="doSave(false)">Belum Bayar</button>
+    <button class="btn-solid" onclick="splitModal()">Split Bill (bayar patungan)</button>`);
   setTimeout(()=>$('mj')&&$('mj').focus(),60);
 }
 function newId(ts){const k=dkey(ts).replace(/-/g,'').slice(2);return k+p2(S.trx.filter(t=>t.id.startsWith(k)).length+1)}
@@ -1487,7 +1517,7 @@ function doSave(paid){
 let histDay='';
 const todayKey=()=>dkey(Date.now()),histKey=()=>histDay||todayKey();
 function setHist(v){histDay=v&&v!==todayKey()?v:'';pKasir()}
-const offDay=n=>{const d=new Date();d.setDate(d.getDate()+n);return dkey(d)};
+const offDay=n=>{const d=new Date(Date.now()-cutMs());d.setDate(d.getDate()+n);return dkey(d)};
 function kHistBar(){
   const hk=histKey(),L=S.trx.filter(t=>dkey(t.ts)===hk),lunas=L.filter(t=>t.paid).reduce((a,t)=>a+t.total,0);
   const dayBtn=(k,l)=>`<button class="k-btn ${hk===k?'on':''}" onclick="setHist('${k}')">${l}</button>`;
@@ -1501,7 +1531,7 @@ function histTable(L){
   return `<table class="k-tbl"><thead><tr><th>TGL &amp; Jam</th><th>ID trx</th><th>pcs</th><th>Pesanan</th><th>Meja/Catatan</th><th>Harga</th><th>Total</th><th>Status Pembayaran</th></tr></thead>`+
   L.map(t=>{const n=t.items.length,rs=`rowspan="${n}"`;
     const act=`<button class="k-upd" style="background:#fff;color:#c00;border:1px solid #c00" onclick="delTrx('${t.id}')">Hapus</button>`;
-    return t.items.map((l,i)=>`<tr class="${i?'':'g'}">${i?'':`<td ${rs}>${fmtTgl(t.ts)}</td><td ${rs}>${esc(t.id)}</td>`}<td>${l.qty}</td><td>${esc(l.nama)}${l.note?` <small>(${esc(l.note)})</small>`:''}</td>${i?'':`<td ${rs}>${esc(t.nama)}</td>`}<td>${nf(l.harga)}</td>${i?'':`<td ${rs}>${nf(t.total)}</td><td ${rs}>${t.paid?`<span class="k-st ok">Sudah bayar</span><button class="k-upd" style="background:#deebf7" onclick="reprint('${t.id}')">Cetak</button>`:`<span class="k-st no">Blm bayar</span><button class="k-upd red" onclick="updModal('${t.id}')">Update Bayar</button>`}${act}</td>`}</tr>`).join('');
+    return t.items.map((l,i)=>`<tr class="${i?'':'g'}">${i?'':`<td ${rs}>${fmtTgl(t.ts)}</td><td ${rs}>${esc(t.id)}</td>`}<td>${l.qty}</td><td>${esc(l.nama)}${l.note?` <small>(${esc(l.note)})</small>`:''}</td>${i?'':`<td ${rs}>${esc(t.nama)}</td>`}<td>${nf(l.harga)}</td>${i?'':`<td ${rs}>${nf(t.total)}</td><td ${rs}>${t.paid?`<span class="k-st ok">Sudah bayar</span><button class="k-upd" style="background:#deebf7" onclick="reprint('${t.id}')">Cetak</button>`:`<span class="k-st no">Blm bayar</span>${t.pays&&t.pays.length?`<small style="display:block;font-weight:700">Dibayar ${nf(paidSum(t))} · sisa ${nf(remOf(t))}</small>`:''}<button class="k-upd red" onclick="updModal('${t.id}')">Update Bayar</button>`}${act}</td>`}</tr>`).join('');
   }).join('')+`</table>`;
 }
 function kHist(){
@@ -1537,20 +1567,54 @@ function updModal(id,keep){
   if(!keep) pay={metode:'Tunai',terima:0};
   modal(`<h2 class="modal-title">Update Bayar Pesanan :</h2>
     ${t.items.map((l,i)=>lineHTML(l,i,`<button onclick="updQty('${t.id}',${i},-1)">−</button><span>${l.qty}</span><button onclick="updQty('${t.id}',${i},1)">+</button>`)).join('')}
-    <div id="u-wrap">${payInner('u',t.total)}</div>
+    ${t.pays&&t.pays.length?`<div class="k-note">Sudah dibayar ${rp(paidSum(t))} · sisa ${rp(remOf(t))}</div>`:''}
+    <button class="btn-solid" onclick="partModal('${t.id}')">Bayar Sebagian / Per Orang</button>
+    <div id="u-wrap">${payInner('u',remOf(t))}</div>
     <button class="k-go" onclick="doUpdate('${t.id}')">Konfirmasi Sudah Bayar</button>`);
 }
 function updQty(id,i,d){
   const t=S.trx.find(x=>x.id==id); if(!t)return;
-  const l=t.items[i]; l.qty+=d;
+  const l=t.items[i]; if(d<0&&l.qty-1<(l.pq||0))return toast('Item ini sudah dibayar sebagian');
+  l.qty+=d;
   if(l.qty<1){ if(t.items.length>1) t.items.splice(i,1); else l.qty=1; }
   t.total=t.items.reduce((a,x)=>a+x.harga*x.qty,0);
   save(); updModal(id,1);
 }
+let ps=null;
+function partModal(id){const t=S.trx.find(x=>x.id==id);if(!t)return;ps={id,sel:t.items.map(()=>0)};pay={metode:'Tunai',terima:0};partRender()}
+function partAmt(){const t=S.trx.find(x=>x.id==ps.id);return t.items.reduce((a,l,i)=>a+l.harga*ps.sel[i],0)}
+function partQ(i,d){const t=S.trx.find(x=>x.id==ps.id),r=t.items[i].qty-(t.items[i].pq||0);ps.sel[i]=Math.max(0,Math.min(r,ps.sel[i]+d));pay.terima=0;partRender()}
+function partAll(){const t=S.trx.find(x=>x.id==ps.id);ps.sel=t.items.map(l=>l.qty-(l.pq||0));pay.terima=0;partRender()}
+function partRender(){
+  const t=S.trx.find(x=>x.id==ps.id),amt=partAmt();
+  modal(`<h2 class="modal-title">Bayar Sebagian — ${esc(t.nama)}</h2>
+    <div class="k-note">Pilih item yang dibayar orang ini. Sisa tagihan meja: <b>${rp(remOf(t))}</b> <button class="k-btn alt" style="margin-left:6px" onclick="partAll()">Semua sisa</button></div>
+    ${t.items.map((l,i)=>{const r=l.qty-(l.pq||0);return r<=0?`<div class="k-line"><div class="k-nm">${esc(l.nama)} <small>✓ sudah dibayar</small></div></div>`:lineHTML({...l,qty:ps.sel[i],note:(l.note?l.note+' · ':'')+'sisa '+r},i,`<button onclick="partQ(${i},-1)">−</button><span>${ps.sel[i]}</span><button onclick="partQ(${i},1)">+</button>`)}).join('')}
+    <div id="u-wrap">${payInner('u',amt)}</div>
+    <button class="k-go" onclick="partPay()">Bayar ${rp(amt)}</button>`);
+}
+function partPay(){
+  const t=S.trx.find(x=>x.id==ps.id),amt=partAmt();
+  if(!amt)return toast('Pilih item yang dibayar dulu');
+  if(pay.metode==='Tunai'&&pay.terima<amt)return toast('Uang diterima kurang');
+  const now=Date.now(),its=[];
+  t.items.forEach((l,i)=>{if(ps.sel[i]){its.push({...l,qty:ps.sel[i]});l.pq=(l.pq||0)+ps.sel[i]}});
+  (t.pays=t.pays||[]).push({metode:pay.metode,jml:amt,ts:now});
+  const n=t.pays.length;
+  if(t.items.every(l=>(l.pq||0)>=l.qty))Object.assign(t,{paid:true,metode:n>1?'Split':pay.metode,diterima:t.total,pts:now});
+  const st={id:t.id+'-'+n,ts:t.ts,pts:now,nama:t.nama,items:its,total:amt,paid:true,metode:pay.metode,diterima:pay.metode==='QRIS'?amt:pay.terima};
+  save();pay={metode:'Tunai',terima:0};ps=null;closeM();
+  if(S.cfg.autoPrint!=='tidak')printStruk(st);
+  toast(t.paid?'Meja lunas':'Pembayaran bagian ini dicatat');pKasir();
+}
 function doUpdate(id){
   const t=S.trx.find(x=>x.id==id); if(!t)return;
-  if(pay.metode==='Tunai'&&pay.terima<t.total) return toast('Uang diterima kurang');
-  Object.assign(t,{paid:true,metode:pay.metode,diterima:pay.metode==='QRIS'?t.total:pay.terima,pts:Date.now()});
+  const rem=remOf(t);
+  if(pay.metode==='Tunai'&&pay.terima<rem) return toast('Uang diterima kurang');
+  if(t.pays&&t.pays.length){
+    const now=Date.now();t.pays.push({metode:pay.metode,jml:rem,ts:now});t.items.forEach(l=>{l.pq=l.qty});
+    Object.assign(t,{paid:true,metode:'Split',diterima:t.total,pts:now});
+  }else Object.assign(t,{paid:true,metode:pay.metode,diterima:pay.metode==='QRIS'?t.total:pay.terima,pts:Date.now()});
   save(); pay={metode:'Tunai',terima:0};
   closeM(); toast('Pembayaran diperbarui');   /* tidak mencetak struk lagi */
   pKasir();
@@ -1599,6 +1663,9 @@ function strukPrintHTML(t){
   .r-meta-item{display:flex;flex-direction:column;gap:2px}
   .r-meta-item span{font-size:9px;font-weight:800;color:#6b7266;text-transform:uppercase;letter-spacing:.6px}
   .r-meta-item b{font-size:12px;font-weight:800;color:#121411;letter-spacing:-.1px}
+  .r-name{text-align:center;margin:8px 0;padding:6px 0;border-top:1px dashed #000;border-bottom:1px dashed #000}
+  .r-name span{display:block;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.6px;color:#6b7266}
+  .r-name b{display:block;font-size:26px;font-weight:900;line-height:1.1;word-break:break-word;color:#000}
   .r-items{padding:14px 22px 6px}
   .r-items-head{display:flex;justify-content:space-between;font-size:9px;font-weight:800;color:#6b7266;text-transform:uppercase;letter-spacing:.6px;padding-bottom:8px;border-bottom:1px dashed #eef0e9;margin-bottom:4px}
   .item{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px dashed #eef0e9}
@@ -1640,8 +1707,8 @@ function strukPrintHTML(t){
     <div class="r-meta-item"><span>Hari</span><b>${dayName}</b></div>
     <div class="r-meta-item"><span>Tanggal</span><b>${dateStr}</b></div>
     <div class="r-meta-item"><span>Waktu</span><b>${timeStr}</b></div>
-    <div class="r-meta-item"><span>Pemesan</span><b>${esc(t.nama)}</b></div>
   </div>
+  <div class="r-name"><span>Pemesan</span><b>${esc(t.nama)}</b></div>
   <div class="r-items">
     <div class="r-items-head"><span>Menu</span><span>Subtotal</span></div>
     ${rowsHtml}
@@ -1687,7 +1754,8 @@ function strukLines(t){
   line();
   if(c.showId!=='tidak')add(padLR('No',t.id,n));
   add(padLR('Tgl',fD(dkey(t.ts))+' '+p2(d.getHours())+':'+p2(d.getMinutes()),n));
-  add(padLR('Pemesan',String(t.nama),n));
+  add('Pemesan :');
+  wrapT(String(t.nama),Math.max(4,Math.floor(n/2))).forEach(x=>add(x,{align:'center',bold:1,big:1}));
   line();
   t.items.forEach(l=>{
     wrapT(l.nama,n).forEach(x=>add(x,{bold:1}));
@@ -1696,7 +1764,10 @@ function strukLines(t){
   });
   line();
   add(padLR('TOTAL',rp(t.total),n),{bold:1});
-  if(t.paid){
+  if(t.paid&&t.pays&&t.pays.length>1){
+    t.pays.forEach((q,i)=>add(padLR('Bayar '+(i+1)+' ('+q.metode+')',rp(q.jml),n)));
+    add('LUNAS',{align:'center',bold:1});
+  }else if(t.paid){
     const bayar=t.diterima||t.total;
     add(padLR('Bayar ('+(t.metode||'Tunai')+')',rp(bayar),n));
     if(bayar>t.total)add(padLR('Kembali',rp(bayar-t.total),n));
@@ -1893,6 +1964,102 @@ function delMenu(id){
   S.menu=S.menu.filter(x=>x.id!=id);save();closeM();pMenu();toast('Dihapus');
 }
 
+/* ===== SPLIT BILL ===== */
+let sp=null;
+function splitModal(){
+  const tot=cartTotal();if(!tot)return toast('Pilih menu dulu');
+  const nm=($('mj')&&$('mj').value.trim())||'';if(!nm)return toast('Isi Meja / Nama dulu');
+  meja=nm;sp={tot,parts:[]};spEven(2);
+}
+function spEven(n){
+  n=Math.max(1,Math.min(20,parseInt(n)||2));const b=Math.floor(sp.tot/n);
+  sp.parts=Array.from({length:n},(_,i)=>({jml:i<n-1?b:sp.tot-b*(n-1),metode:'Tunai'}));spRender();
+}
+function spRender(){
+  modal(`<h2 class="modal-title">Split Bill</h2><div class="k-total">${rp(sp.tot)}</div>
+    <div class="k-row"><span>Bagi rata ke</span><span><input id="sp-n" class="k-in" inputmode="numeric" value="${sp.parts.length}" style="width:56px"> orang <button class="k-btn alt" onclick="spEven($('sp-n').value)">Bagi rata</button></span></div>
+    ${sp.parts.map((p,i)=>`<div class="k-box"><div class="k-row"><span>Orang ${i+1}</span><input class="k-in" inputmode="numeric" value="${p.jml}" oninput="spSet(${i},'jml',this.value)"></div>
+    <div class="k-row"><span>Pembayaran</span><span class="k-seg"><button class="${p.metode==='Tunai'?'on':''}" onclick="spSet(${i},'metode','Tunai',1)">Tunai</button><button class="${p.metode==='QRIS'?'on':''}" onclick="spSet(${i},'metode','QRIS',1)">QRIS</button></span></div></div>`).join('')}
+    <div class="k-row"><span>Terisi</span><b id="sp-sum"></b></div>
+    <div class="k-note">Jumlah tiap orang bisa diubah manual (misal patungan sesuai pesanan masing-masing).</div>
+    <button class="btn-lime" onclick="spSave()">Simpan &amp; Lunas</button>`);spInfo();
+}
+function spInfo(){const s2=sp.parts.reduce((a,p)=>a+p.jml,0),e=$('sp-sum');if(e)e.textContent=rp(s2)+(s2===sp.tot?' ✓ pas':' (selisih '+rp(sp.tot-s2)+')')}
+function spSet(i,f,v,re){sp.parts[i][f]=f==='jml'?(parseInt(String(v).replace(/\D/g,''))||0):v;re?spRender():spInfo()}
+function spSave(){
+  const ps=sp.parts.filter(p=>p.jml>0);
+  if(ps.reduce((a,p)=>a+p.jml,0)!==sp.tot)return toast('Jumlah split belum sama dengan total');
+  const now=Date.now(),t={id:newId(now),ts:now,nama:meja,items:cart.map(l=>({...l})),total:sp.tot,paid:true,metode:ps.length>1?'Split':ps[0].metode,diterima:sp.tot,pts:now,pays:ps.map(p=>({metode:p.metode,jml:p.jml,ts:now}))};
+  S.trx.push(t);save();cart=[];meja='';pay={metode:'Tunai',terima:0};sp=null;
+  closeM();if(S.cfg.autoPrint!=='tidak')printStruk(t);toast('Transaksi split disimpan');pKasir();
+}
+
+/* ===== SHIFT KASIR (clerk / closing) ===== */
+const SHs=()=>S.shifts||(S.shifts=[]),curShift=()=>SHs().find(x=>!x.close);
+const cashIn=t=>t.pays?t.pays.filter(q=>q.metode==='Tunai').reduce((a,q)=>a+q.jml,0):((t.metode||'Tunai')==='Tunai'?+t.total||0:0);
+const PECAHAN=[100000,50000,20000,10000,5000,2000,1000,500,200,100];
+function shiftCalc(sh){
+  const a=sh.open,b=sh.close||Date.now()+1;let tunai=0,qris=0,km=0,kk=0;
+  S.trx.forEach(t=>payEvents(t).forEach(e=>{if(e.ts<a||e.ts>=b)return;if(e.metode==='Tunai')tunai+=e.jml;else qris+=e.jml}));
+  (S.kas||[]).forEach(k=>{if(k.src)return;const p=k.tsInput||k.ts;if(p<a||p>=b)return;if(k.jenis==='Kas Masuk')km+=+k.jumlah||0;else kk+=+k.jumlah||0});
+  return {tunai,qris,km,kk,exp:(+sh.modal||0)+tunai+km-kk};
+}
+function shiftBar(){
+  const sh=curShift();
+  return sh?`<div class="k-note" style="margin:0 0 10px">Shift: <b>${esc(sh.nama)}</b> sejak ${fmtTgl(sh.open)} <button class="k-btn alt" style="margin-left:6px" onclick="closeShiftModal()">Tutup Shift</button></div>`
+  :`<div class="k-note" style="margin:0 0 10px">Shift belum dibuka <button class="k-btn" style="margin-left:6px" onclick="openShiftModal()">Buka Shift</button></div>`;
+}
+function openShiftModal(){
+  if(curShift())return toast('Shift masih berjalan');
+  const last=[...SHs()].reverse().find(x=>x.close)||{};
+  modal(`<h2 class="modal-title">Buka Shift</h2>
+    <div class="form-group"><label class="form-label">Nama Kasir</label><input id="sh-nama" class="form-input" value="${esc(last.nama||'')}" autocomplete="off"></div>
+    <div class="form-group"><label class="form-label">Modal awal di laci (Rp)</label><input id="sh-modal" class="form-input" inputmode="numeric" value="${last.fisik||''}"></div>
+    <button class="btn-lime" onclick="openShift()">Buka Shift</button>`);
+}
+function openShift(){
+  const nama=$('sh-nama').value.trim();if(!nama)return toast('Isi nama kasir');
+  SHs().push({id:'s'+Math.random().toString(36).slice(2,8),nama,open:Date.now(),modal:parseInt($('sh-modal').value.replace(/\D/g,''))||0,close:null});
+  save();closeM();toast('Shift dibuka');render();
+}
+function closeShiftModal(){
+  const sh=curShift();if(!sh)return;const c=shiftCalc(sh),bb=S.trx.filter(t=>!t.paid&&t.ts>=sh.open).length;
+  modal(`<h2 class="modal-title">Tutup Shift — ${esc(sh.nama)}</h2>
+    <div class="k-box">
+      <div class="k-row"><span>Modal awal</span><b>${rp(sh.modal)}</b></div>
+      <div class="k-row"><span>+ Penjualan tunai</span><b>${rp(c.tunai)}</b></div>
+      <div class="k-row"><span>+ Kas masuk manual</span><b>${rp(c.km)}</b></div>
+      <div class="k-row"><span>− Kas keluar manual</span><b>${rp(c.kk)}</b></div>
+      <div class="k-row"><span><b>Seharusnya di laci</b></span><b id="sh-exp" data-v="${c.exp}">${rp(c.exp)}</b></div>
+      <div class="k-row"><span>Penjualan QRIS (tidak di laci)</span><b>${rp(c.qris)}</b></div>
+      ${bb?`<div class="k-note">Ada ${bb} transaksi belum bayar di shift ini (belum dihitung).</div>`:''}
+    </div>
+    <div class="k-lbl" style="margin-top:0">Hitung uang fisik (jumlah lembar/keping)</div>
+    ${PECAHAN.map(d=>`<div class="k-row"><span>${nf(d)}</span><input id="pc-${d}" class="k-in" inputmode="numeric" placeholder="0" oninput="pcCalc()" style="width:90px"></div>`).join('')}
+    <div class="k-row"><span><b>Total uang fisik</b></span><b id="sh-fis">${rp(0)}</b></div>
+    <div class="k-row"><span><b>Selisih</b></span><b id="sh-sel">${rp(-c.exp)}</b></div>
+    <div class="form-group" style="margin-top:10px"><input id="sh-cat" class="form-input" placeholder="Catatan (opsional)" autocomplete="off"></div>
+    <button class="btn-lime" onclick="closeShift()">Tutup Shift &amp; Simpan</button>`);
+}
+const pcTotal=()=>PECAHAN.reduce((a,d)=>a+d*(parseInt(($('pc-'+d)||{}).value)||0),0);
+function pcCalc(){
+  const f=pcTotal(),e=+$('sh-exp').dataset.v,sel=f-e;
+  $('sh-fis').textContent=rp(f);const x=$('sh-sel');x.textContent=(sel>0?'+':'')+rp(sel)+(sel===0?' ✓ pas':sel<0?' (kurang)':' (lebih)');x.style.color=sel===0?'#16a34a':'#dc2626';
+}
+function closeShift(){
+  const sh=curShift();if(!sh)return;const c=shiftCalc(sh),f=pcTotal(),sel=f-c.exp;
+  if(!f&&!confirm('Uang fisik 0. Tetap tutup shift?'))return;
+  if(sel!==0&&!confirm('Ada selisih '+rp(sel)+'. Tetap tutup shift?'))return;
+  Object.assign(sh,{close:Date.now(),tunai:c.tunai,qris:c.qris,km:c.km,kk:c.kk,exp:c.exp,fisik:f,selisih:sel,catatan:$('sh-cat').value.trim(),pecahan:Object.fromEntries(PECAHAN.map(d=>[d,parseInt($('pc-'+d).value)||0]))});
+  save();closeM();toast(sel===0?'Shift ditutup — uang laci pas':'Shift ditutup, selisih '+rp(sel));render();
+}
+function shiftBox(){
+  const sh=curShift(),L=SHs().filter(x=>x.close).reverse().slice(0,15);
+  const cur=sh?(c=>`<div class="k-row"><span>Shift berjalan: <b>${esc(sh.nama)}</b> (sejak ${fmtTgl(sh.open)})</span></div><div class="k-row"><span>Seharusnya di laci sekarang</span><b>${rp(c.exp)}</b></div><button class="k-btn alt" style="margin:8px 0 0" onclick="closeShiftModal()">Tutup Shift</button>`)(shiftCalc(sh)):`<button class="k-btn alt" style="margin:0" onclick="openShiftModal()">Buka Shift</button>`;
+  return `<div class="k-lbl" style="margin-top:0">Shift Kasir &amp; Cek Laci</div><div class="k-box">${cur}</div>
+    ${L.length?`<div class="k-hist"><table class="k-tbl"><thead><tr><th>Kasir</th><th>Buka</th><th>Tutup</th><th>Modal</th><th>Seharusnya</th><th>Fisik</th><th>Selisih</th><th>Catatan</th></tr></thead>${L.map(x=>`<tr><td>${esc(x.nama)}</td><td>${fmtTgl(x.open)}</td><td>${fmtTgl(x.close)}</td><td>${nf(x.modal)}</td><td>${nf(x.exp)}</td><td>${nf(x.fisik)}</td><td style="color:${x.selisih===0?'#16a34a':'#dc2626'};font-weight:700">${x.selisih>0?'+':''}${nf(x.selisih)}</td><td>${esc(x.catatan||'-')}</td></tr>`).join('')}</table></div>`:''}`;
+}
+
 /* ===== BUKU KAS ===== */
 /* ===== BUKU KAS ===== */
 function kasTotals(){
@@ -1915,7 +2082,7 @@ function kasRowArr(k,sm){return [fD(dkey(k.ts)),k.jenis,k.kategori,k.ket||'-',nf
 
 function pKas(){
   const sm=kasSaldoMap(),L=[...S.kas].sort((a,b)=>b.ts-a.ts);
-  $('view').innerHTML=`
+  $('view').innerHTML=`${shiftBox()}
     <div class="k-cats"><div class="k-box" style="padding:9px 14px;font-weight:800;font-size:13px">Saldo Awal : ${nf(S.saldoAwal)}</div>
       <button class="k-btn" onclick="need(2,editSaldoAwal)">Edit</button>
       <button class="k-btn alt" onclick="exportRpt('pdf','kas0')">Ekspor PDF</button><button class="k-btn alt" style="margin-left:0" onclick="exportRpt('csv','kas0')">Ekspor CSV</button></div>
@@ -1956,7 +2123,7 @@ function dayKeys(s,e){const r=[],d=new Date(s+'T00:00:00'),end=new Date(e+'T00:0
 function recordSales(keys){
   let n=0;
   keys.forEach(k=>{
-    const tot=S.trx.filter(t=>t.paid&&dkey(t.pts||t.ts)===k).reduce((a,t)=>a+t.total,0);
+    const tot=dayRev(k);
     if(!tot)return;
     const ex=S.kas.find(x=>x.src==='sales:'+k);
     if(ex){if(ex.jumlah!==tot){ex.jumlah=tot;n++}return}
@@ -1979,7 +2146,7 @@ function saveSaldoAwal(){S.saldoAwal=+$('saldo-awal').value||0;S.saldoAwalSet=tr
 let lp={t:'dash',per:'bulan',from:'',to:'',cat:'Semua',kat:'',jenis:''};
 const LP_TABS=[['dash','Dashboard'],['sales','Penjualan'],['top','Produk Terlaris'],['kas','Buku Kas']];
 function perRange(){
-  const now=new Date(),tk=dkey(now);
+  const now=new Date(),tk=dkey(now.getTime());
   if(lp.per==='hari') return [tk,tk];
   if(lp.per==='tgl') return [lp.from||tk,lp.to||lp.from||tk];
   if(lp.per==='bulan'){
@@ -2184,7 +2351,7 @@ function pAtur(){
       fg('Teks penutup struk',`<input id="s-foot" class="form-input" value="${esc(c.foot)}">`)+fg('Tampilkan No. Transaksi',sel('s-showId',c.showId,[['ya','Ya'],['tidak','Tidak']]))+
       fg('Cetak struk otomatis saat menyimpan pesanan',sel('s-autoPrint',c.autoPrint,[['ya','Ya'],['tidak','Tidak']])))}
     ${sec(5,'Pengaturan Lain yang Penting',
-      fg('Tanggal mulai periode bulanan laporan (1–28)',`<input id="s-bd" class="form-input" inputmode="numeric" value="${esc(c.bd)}">`)+
+      fg('Hari kerja berganti pada jam (0–12). Contoh 6: transaksi sebelum 06.00 masuk hari sebelumnya',`<input id="s-cut" class="form-input" inputmode="numeric" value="${esc(c.cut==null?6:c.cut)}">`)+fg('Tanggal mulai periode bulanan laporan (1–28)',`<input id="s-bd" class="form-input" inputmode="numeric" value="${esc(c.bd)}">`)+
       `<div class="form-group"><label class="form-label">Hapus transaksi per tanggal (dari – sampai)</label><div class="k-fl"><input id="del-from" type="date" class="form-input"><input id="del-to" type="date" class="form-input"></div></div>
        <button class="btn-solid" style="background:#fee2e2;color:#991b1b;border-color:#fca5a5;margin-bottom:10px" onclick="delRange()">Hapus Transaksi pada Rentang Ini</button>`+
       `<button class="btn-solid" style="background:#fee2e2;color:#991b1b;border-color:#fca5a5" onclick="if(confirm('Hapus semua transaksi & buku kas akun ini?')){S.trx=[];S.kas=[];save();render();toast('Data dihapus')}">Reset Transaksi &amp; Kas</button>`)}
@@ -2199,7 +2366,7 @@ function saveAtur(){
   const v=id=>$(id).value.trim(),c=S.cfg;
   if(v('s-pinK').length<4||v('s-pinA').length<4) return toast('PIN minimal 4 karakter');
   Object.assign(c,{pinK:v('s-pinK'),pinA:v('s-pinA'),autolock:v('s-autolock'),nama:v('s-nama')||'Kasir Rempah',tag:v('s-tag'),ukuran:v('s-ukuran'),printer:v('s-printer'),
-    foot:v('s-foot'),showId:v('s-showId'),autoPrint:v('s-autoPrint'),bd:Math.min(28,Math.max(1,parseInt(v('s-bd'))||1))});
+    foot:v('s-foot'),showId:v('s-showId'),autoPrint:v('s-autoPrint'),bd:Math.min(28,Math.max(1,parseInt(v('s-bd'))||1)),cut:v('s-cut')===''?6:Math.min(12,Math.max(0,parseInt(v('s-cut'))||0))});
   save();render();toast('Tersimpan');
 }
 function backupData(){
